@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VR Model Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #111; color: #eee; overflow: hidden; }
+
+    canvas { position: fixed; inset: 0; z-index: 0; }
+
+    /* ── Loading overlay ── */
+    #loading-overlay {
+      position: fixed; inset: 0;
+      background: #080812;
+      display: flex; align-items: center; justify-content: center;
+      z-index: 9999;
+      transition: opacity 0.7s ease;
+    }
+    #loading-overlay.fade-out { opacity: 0; pointer-events: none; }
+    #loading-overlay.gone     { display: none; }
+    .ld-box { width: 300px; text-align: center; }
+    .ld-title { font-size: 1.3rem; font-weight: 700; color: #fff; margin-bottom: 6px; }
+    .ld-sub   { font-size: 0.8rem; color: #556; margin-bottom: 28px; }
+    .ld-status { font-size: 0.88rem; color: #7bf; min-height: 1.4em; margin-bottom: 12px; }
+    .ld-track  { background: #1a1a2e; border-radius: 99px; height: 6px; overflow: hidden; margin-bottom: 10px; }
+    .ld-fill   { height: 100%; background: linear-gradient(90deg,#3af,#7cf); border-radius: 99px; width: 0%; transition: width 0.5s ease; }
+    .ld-detail { font-size: 0.72rem; color: #445; min-height: 1.2em; }
+
+    /* ── Control panel ── */
+    #panel {
+      position: fixed; top: 0; left: 0;
+      width: 300px; height: 100%;
+      background: rgba(10,10,20,0.88);
+      backdrop-filter: blur(8px);
+      padding: 24px 20px;
+      z-index: 100;
+      overflow-y: auto;
+      transition: transform 0.3s ease;
+    }
+    #panel.hidden { transform: translateX(-100%); }
+    #panel h1 { font-size: 1.1rem; font-weight: 700; margin-bottom: 4px; color: #fff; }
+    #model-name { font-size: 0.8rem; color: #aaa; margin-bottom: 20px; word-break: break-all; }
+    .section { margin-bottom: 18px; }
+    .section label { display: flex; justify-content: space-between; font-size: 0.82rem; color: #bbb; margin-bottom: 6px; }
+    .section label span { color: #7bf; font-weight: 600; }
+    input[type=range] { width: 100%; accent-color: #4af; cursor: pointer; }
+    .divider { border: none; border-top: 1px solid #333; margin: 16px 0; }
+    .btn { display: block; width: 100%; padding: 10px; margin-bottom: 8px; border: none; border-radius: 6px; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+    .btn-primary   { background: #4af; color: #000; }
+    .btn-secondary { background: #333; color: #ccc; }
+    .btn:hover { opacity: 0.85; }
+    .btn:disabled { opacity: 0.5; cursor: default; }
+    .hint { font-size: 0.75rem; color: #666; line-height: 1.5; margin-top: 5px; }
+    #status { margin-top: 14px; font-size: 0.78rem; color: #888; min-height: 1.4em; }
+
+    #toggle-tab {
+      position: fixed; top: 50%; left: 0;
+      transform: translateY(-50%);
+      background: rgba(10,10,20,0.8); color: #4af;
+      writing-mode: vertical-rl; padding: 12px 6px;
+      cursor: pointer; z-index: 101;
+      font-size: 0.75rem; border-radius: 0 6px 6px 0;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── Loading overlay ── -->
+<div id="loading-overlay">
+  <div class="ld-box">
+    <div class="ld-title">VR Model Viewer</div>
+    <div class="ld-sub">powered by Three.js</div>
+    <div class="ld-status" id="ld-status">Initialising renderer…</div>
+    <div class="ld-track"><div class="ld-fill" id="ld-fill"></div></div>
+    <div class="ld-detail" id="ld-detail"></div>
+  </div>
+</div>
+
+<!-- ── Control panel ── -->
+<div id="panel">
+  <h1>VR Model Viewer</h1>
+  <div id="model-name">Loading…</div>
+
+  <div class="section">
+    <label>Floor Height <span id="floor-val">0.00 m</span></label>
+    <input type="range" id="floor-slider" min="-5" max="5" step="0.05" value="0">
+    <p class="hint">Shift the model up/down so its floor meets yours.</p>
+  </div>
+
+  <div class="section">
+    <label>Model Scale <span id="scale-val">1.00×</span></label>
+    <input type="range" id="scale-slider" min="-1.5" max="1.5" step="0.01" value="0">
+    <p class="hint">Logarithmic. Centre = auto-fit size.</p>
+  </div>
+
+  <div class="section">
+    <label>Sky Brightness <span id="sky-val">20%</span></label>
+    <input type="range" id="sky-slider" min="0" max="100" step="1" value="20">
+  </div>
+
+  <hr class="divider">
+  <button class="btn btn-primary"   id="enter-vr-btn">Enter VR</button>
+  <button class="btn btn-secondary" id="reset-btn">Reset position</button>
+  <button class="btn btn-secondary" id="grid-btn">Toggle floor grid</button>
+  <hr class="divider">
+
+  <p class="hint" style="color:#aaa;font-weight:600;">VR Controls (Quest)</p>
+  <p class="hint" style="margin-top:6px;">
+    <b>Right stick Y</b> — walk forward/back<br>
+    <b>Right stick X</b> — snap turn (45°)<br>
+    <b>Left stick</b> — walk (all directions)<br>
+    <b>Left trigger</b> — aim &amp; teleport<br>
+  </p>
+  <div id="status">Starting up…</div>
+</div>
+
+<div id="toggle-tab" id="toggle-tab">⚙ Settings</div>
+
+<!-- ── Three.js + WebXR ── -->
+<script type="importmap">
+{
+  "imports": {
+    "three":          "https://cdn.jsdelivr.net/npm/three@0.163.0/build/three.module.js",
+    "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.163.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader  } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader  } from 'three/addons/loaders/MTLLoader.js';
+import { STLLoader  } from 'three/addons/loaders/STLLoader.js';
+
+// ── UI helpers ────────────────────────────────────────────────────────────
+const ldFill    = document.getElementById('ld-fill');
+const ldStatus  = document.getElementById('ld-status');
+const ldDetail  = document.getElementById('ld-detail');
+const ldOverlay = document.getElementById('loading-overlay');
+const statusEl  = document.getElementById('status');
+
+function setProgress(pct, msg, detail = '') {
+  ldFill.style.width = pct + '%';
+  ldStatus.textContent = msg;
+  ldDetail.textContent = detail;
+}
+function setStatus(msg) { statusEl.textContent = msg; }
+function hideOverlay() {
+  ldOverlay.classList.add('fade-out');
+  setTimeout(() => ldOverlay.classList.add('gone'), 800);
+}
+function overlayError(msg, detail = '') {
+  ldFill.style.background = '#e44';
+  ldStatus.style.color = '#faa';
+  ldStatus.textContent = msg;
+  ldDetail.textContent = detail;
+}
+
+window.onerror = (msg, src, line) => {
+  overlayError('JS error', `${msg} (${String(src).split('/').pop()}:${line})`);
+};
+window.addEventListener('unhandledrejection', e => {
+  overlayError('Promise error', String(e.reason));
+});
+
+// ── Renderer ──────────────────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ── Scene ─────────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a2e);
+
+// Lights
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+const sun = new THREE.DirectionalLight(0xfff8ee, 1.2);
+sun.position.set(3, 8, 2);
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xbce0ff, 0x443322, 0.4));
+
+// Sky sphere (tinted by brightness slider)
+const skyMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(300, 16, 8),
+  new THREE.MeshBasicMaterial({ color: 0x1a1a2e, side: THREE.BackSide })
+);
+scene.add(skyMesh);
+
+// Floor grid
+const gridHelper = new THREE.GridHelper(60, 60, 0x223366, 0x223366);
+gridHelper.material.transparent = true;
+gridHelper.material.opacity = 0.4;
+scene.add(gridHelper);
+
+// Invisible floor for teleport raycasting
+const floorMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(200, 200),
+  new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
+);
+floorMesh.rotation.x = -Math.PI / 2;
+scene.add(floorMesh);
+
+// Test sphere — visible until model loads
+const testSphere = new THREE.Mesh(
+  new THREE.SphereGeometry(0.4, 16, 16),
+  new THREE.MeshStandardMaterial({ color: 0x44aaff, emissive: 0x112233 })
+);
+testSphere.position.set(0, 1.5, -3);
+scene.add(testSphere);
+
+// Model container — floor-height offset applied here
+const modelRoot = new THREE.Group();
+scene.add(modelRoot);
+
+// ── Camera rig ────────────────────────────────────────────────────────────
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.01, 500);
+const playerRig = new THREE.Group();
+playerRig.position.set(0, 0, 3);
+playerRig.add(camera);
+scene.add(playerRig);
+
+// ── XR Controllers ────────────────────────────────────────────────────────
+const raycaster = new THREE.Raycaster();
+
+// Teleport arc state
+let teleportActive = false;
+let teleportTarget = null;
+const arcPoints = [];
+
+const arcLine = new THREE.Line(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ color: 0x4af0ff })
+);
+scene.add(arcLine);
+
+const landingRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.2, 0.35, 32),
+  new THREE.MeshBasicMaterial({ color: 0x4af0ff, side: THREE.DoubleSide })
+);
+landingRing.rotation.x = -Math.PI / 2;
+landingRing.visible = false;
+scene.add(landingRing);
+
+function computeArc(origin, direction) {
+  const pts = [];
+  const vel = direction.clone().multiplyScalar(8);
+  const g   = new THREE.Vector3(0, -9, 0);
+  const dt  = 0.06;
+  let pos   = origin.clone();
+  let v     = vel.clone();
+  let hit   = null;
+
+  for (let i = 0; i < 40; i++) {
+    pts.push(pos.clone());
+    const next = pos.clone().addScaledVector(v, dt).addScaledVector(g, 0.5 * dt * dt);
+    v.addScaledVector(g, dt);
+    if (next.y <= 0 && pos.y >= 0) {
+      const t = pos.y / (pos.y - next.y);
+      hit = pos.clone().lerp(next, t);
+      hit.y = 0.01;
+      pts.push(hit.clone());
+      break;
+    }
+    pos.copy(next);
+    if (pos.y < -5) break;
+  }
+  return { pts, hit };
+}
+
+// Controller groups — index 0/1, not assumed left/right at setup time
+const ctrl0 = renderer.xr.getController(0);
+const ctrl1 = renderer.xr.getController(1);
+playerRig.add(ctrl0, ctrl1);
+
+// Laser pointer on each controller
+[ctrl0, ctrl1].forEach(c => {
+  const geo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 0, -0.5)
+  ]);
+  c.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffffff, opacity: 0.5, transparent: true })));
+});
+
+let teleportPressed = false;
+let snapCooldown    = false;
+
+// ── Render loop ───────────────────────────────────────────────────────────
+const _headFwd   = new THREE.Vector3();
+const _headRight = new THREE.Vector3();
+const _camOffset = new THREE.Vector3();
+
+renderer.setAnimationLoop((time, frame) => {
+  if (frame) {
+    const session = renderer.xr.getSession();
+
+    session.inputSources.forEach((source, idx) => {
+      const gp   = source.gamepad;
+      const ctrl = renderer.xr.getController(idx);
+      if (!gp) return;
+
+      const isLeft  = source.handedness === 'left';
+      const isRight = source.handedness === 'right';
+      const tx      = gp.axes[2] ?? 0;
+      const ty      = gp.axes[3] ?? 0;
+      const trigger = gp.buttons[0]?.value ?? 0;
+
+      if (isLeft) {
+        // Smooth walk — head-relative direction
+        if (Math.abs(tx) > 0.15 || Math.abs(ty) > 0.15) {
+          camera.getWorldDirection(_headFwd);
+          _headFwd.y = 0; _headFwd.normalize();
+          _headRight.crossVectors(_headFwd, new THREE.Vector3(0, 1, 0)).normalize();
+          playerRig.position.addScaledVector(_headFwd,   -ty * 0.025);
+          playerRig.position.addScaledVector(_headRight,  tx * 0.025);
+        }
+
+        // Teleport arc while trigger held
+        if (trigger > 0.5) {
+          const origin = new THREE.Vector3();
+          const dir    = new THREE.Vector3();
+          ctrl.getWorldPosition(origin);
+          ctrl.getWorldDirection(dir);
+
+          const { pts, hit } = computeArc(origin, dir);
+          arcLine.geometry.setFromPoints(pts);
+          arcLine.visible      = true;
+          teleportTarget       = hit;
+          landingRing.position.copy(hit ?? origin);
+          landingRing.visible  = !!hit;
+          teleportPressed      = true;
+        } else if (teleportPressed) {
+          // Trigger released — execute teleport
+          if (teleportTarget) {
+            _camOffset.copy(camera.position); _camOffset.y = 0;
+            playerRig.position.x = teleportTarget.x - _camOffset.x;
+            playerRig.position.z = teleportTarget.z - _camOffset.z;
+          }
+          arcLine.visible     = false;
+          landingRing.visible = false;
+          teleportTarget      = null;
+          teleportPressed     = false;
+        }
+      }
+
+      if (isRight) {
+        // Right stick Y → walk forward/back
+        if (Math.abs(ty) > 0.15) {
+          camera.getWorldDirection(_headFwd);
+          _headFwd.y = 0; _headFwd.normalize();
+          playerRig.position.addScaledVector(_headFwd, -ty * 0.025);
+        }
+        // Right stick X → snap turn
+        if (!snapCooldown && Math.abs(tx) > 0.7) {
+          playerRig.rotateY(-Math.sign(tx) * (Math.PI / 4));
+          snapCooldown = true;
+        } else if (Math.abs(tx) < 0.3) {
+          snapCooldown = false;
+        }
+      }
+    });
+  }
+
+  renderer.render(scene, camera);
+});
+
+// ── Auto-fit ──────────────────────────────────────────────────────────────
+let normScale = 1;
+
+function autoFit(object) {
+  const box = new THREE.Box3().setFromObject(object);
+  const size   = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+  if (maxDim === 0) return 1;
+  const s = 10 / maxDim;
+  object.scale.setScalar(s);
+  object.position.set(-center.x * s, -box.min.y * s, -center.z * s);
+  return s;
+}
+
+// ── Model loading ─────────────────────────────────────────────────────────
+async function loadModel(info) {
+  const ext = info.ext.toLowerCase();
+  let object;
+
+  if (ext === '.glb' || ext === '.gltf') {
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync(info.dirUrl);
+    object = gltf.scene;
+
+  } else if (ext === '.obj') {
+    const mtlUrl = info.dirUrl.replace(/\.obj$/i, '.mtl');
+    const mtlLoader = new MTLLoader();
+    let materials = null;
+    try { materials = await mtlLoader.loadAsync(mtlUrl); materials.preload(); } catch (_) {}
+    const objLoader = new OBJLoader();
+    if (materials) objLoader.setMaterials(materials);
+    object = await objLoader.loadAsync(info.dirUrl);
+
+  } else if (ext === '.stl') {
+    const loader = new STLLoader();
+    const geo = await loader.loadAsync(info.url);
+    object = new THREE.Mesh(
+      geo,
+      new THREE.MeshStandardMaterial({ color: 0xaaaaaa, roughness: 0.8 })
+    );
+  }
+
+  if (!object) throw new Error('Unsupported format: ' + ext);
+
+  normScale = autoFit(object);
+  modelRoot.add(object);
+  testSphere.visible = false;
+}
+
+// ── Panel controls ────────────────────────────────────────────────────────
+document.getElementById('floor-slider').addEventListener('input', e => {
+  const h = parseFloat(e.target.value);
+  document.getElementById('floor-val').textContent = h.toFixed(2) + ' m';
+  modelRoot.position.y = -h;
+});
+
+document.getElementById('scale-slider').addEventListener('input', e => {
+  const mult = Math.pow(10, parseFloat(e.target.value));
+  document.getElementById('scale-val').textContent = mult.toFixed(2) + '×';
+  modelRoot.scale.setScalar(mult);
+});
+
+document.getElementById('sky-slider').addEventListener('input', e => {
+  const v = parseInt(e.target.value) / 100;
+  document.getElementById('sky-val').textContent = Math.round(v * 100) + '%';
+  const r = 0.1 + v * 0.3, g = 0.1 + v * 0.22, b = 0.18 + v * 0.6;
+  scene.background = new THREE.Color(r, g, b);
+  skyMesh.material.color.setRGB(r, g, b);
+});
+
+document.getElementById('reset-btn').addEventListener('click', () => {
+  playerRig.position.set(0, 0, 3);
+  playerRig.rotation.set(0, 0, 0);
+  setStatus('Position reset.');
+});
+
+let gridOn = true;
+document.getElementById('grid-btn').addEventListener('click', () => {
+  gridOn = !gridOn;
+  gridHelper.visible = gridOn;
+});
+
+// ── Enter VR ─────────────────────────────────────────────────────────────
+const vrBtn = document.getElementById('enter-vr-btn');
+vrBtn.addEventListener('click', async () => {
+  vrBtn.textContent = 'Requesting VR…';
+  vrBtn.disabled = true;
+
+  if (!navigator.xr) {
+    vrBtn.textContent = 'WebXR not available';
+    setStatus('WebXR not available in this browser.');
+    return;
+  }
+
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', {
+      optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+    });
+    await renderer.xr.setSession(session);
+    vrBtn.textContent = 'In VR';
+    document.getElementById('panel').classList.add('hidden');
+    document.getElementById('toggle-tab').style.display = 'block';
+
+    session.addEventListener('end', () => {
+      vrBtn.textContent = 'Enter VR';
+      vrBtn.disabled = false;
+      document.getElementById('panel').classList.remove('hidden');
+      document.getElementById('toggle-tab').style.display = 'none';
+    });
+  } catch (err) {
+    vrBtn.textContent = 'Enter VR';
+    vrBtn.disabled = false;
+    setStatus('VR error: ' + err.message);
+  }
+});
+
+document.getElementById('toggle-tab').addEventListener('click', () => {
+  document.getElementById('panel').classList.toggle('hidden');
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────
+setProgress(20, 'Renderer ready', 'Fetching model info…');
+
+let info;
+try {
+  const res = await fetch('/api/model-info');
+  info = await res.json();
+} catch (e) {
+  overlayError('Cannot reach server', 'Check that server.py is still running.');
+  setStatus('Server unreachable.');
+  throw e;
+}
+
+document.getElementById('model-name').textContent = info.filename;
+setProgress(50, 'Loading model…', info.filename);
+setStatus('Loading model…');
+
+try {
+  await loadModel(info);
+  setProgress(100, 'Ready!', 'Tap Enter VR above');
+  setStatus('Model loaded — tap Enter VR');
+  setTimeout(hideOverlay, 1000);
+} catch (e) {
+  overlayError('Model failed to load', e.message);
+  setStatus('Load error: ' + e.message);
+}
+</script>
+</body>
+</html>

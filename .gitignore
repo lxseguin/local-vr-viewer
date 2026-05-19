@@ -1,0 +1,12 @@
+# SSL certs — auto-generated on first run
+cert.pem
+key.pem
+
+# macOS
+.DS_Store
+
+# Claude project files
+.claude/
+
+# Node
+node_modules/
